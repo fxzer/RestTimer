@@ -360,7 +360,7 @@ struct SettingsView: View {
             SettingsCardContainer {
                 settingsToggleRow(
                     icon: "video.slash",
-                    title: "会议/通话免打扰",
+                    title: "会议、通话和录屏免打扰",
                     isOn: $timerManager.settings.dndOnMeetingOrCall
                 )
 
@@ -368,7 +368,7 @@ struct SettingsView: View {
 
                 settingsToggleRow(
                     icon: "play.rectangle",
-                    title: "全屏演示/视频免打扰",
+                    title: "媒体播放和全屏演示免打扰",
                     isOn: $timerManager.settings.dndOnFullscreenMedia
                 )
             }

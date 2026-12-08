@@ -17,7 +17,7 @@ internal final class TimerManager: ObservableObject {
 
     @Published private(set) var state: SessionState = .idle
     @Published private(set) var isBreakPreview: Bool = false
-    @Published private(set) var isDeferredByDND: Bool = false
+    @Published private(set) var breakDeferralReason: BreakDeferralReason?
     @Published private(set) var todayStats: DailyBreakStats
     @Published private(set) var statsVersion: Int = 0
     @Published var settings: TimerSettings {
@@ -45,8 +45,9 @@ internal final class TimerManager: ObservableObject {
     private let headphoneResumeCoordinator = HeadphoneMediaResumeCoordinator()
     private var lastWorkSegmentFocusSeconds: Int = 0
     private var isAdjustingSettings = false
-    private var lastDndCheckTimestamp: TimeInterval = 0
-    private var cachedDndResult: Bool = false
+    private var lastContextCheckUptime: TimeInterval?
+    private var cachedDeferralReason: BreakDeferralReason?
+    private var lastProtectedActivityUptime: TimeInterval?
 
     // MARK: - 派生属性（全部源自单一状态机与配置，杜绝镜像失步）
 
@@ -415,6 +416,10 @@ internal final class TimerManager: ObservableObject {
             lastWorkSegmentFocusSeconds = currentActiveFocusElapsedSeconds
         }
         invalidateAllTimers()
+        lastContextCheckUptime = nil
+        if breakDeferralReason != nil {
+            breakDeferralReason = nil
+        }
         state = newState
 
         switch newState {
@@ -424,7 +429,7 @@ internal final class TimerManager: ObservableObject {
             toastOverlay.dismissImmediately()
 
         case .working(let startedAt):
-            isDeferredByDND = false
+            lastProtectedActivityUptime = nil
             breakWindowManager.hide()
             preBreakHud.hide()
             activityMonitor.resetBaseline()
@@ -456,7 +461,6 @@ internal final class TimerManager: ObservableObject {
             evaluateActivityTick()
 
         case .breaking(let initialRemaining):
-            isDeferredByDND = false
             headphoneResumeCoordinator.reset()
             preBreakHud.hide()
             toastOverlay.dismissImmediately()
@@ -556,20 +560,16 @@ internal final class TimerManager: ObservableObject {
         )
     }
 
-    private func shouldDeferForDoNotDisturb(forceRefresh: Bool = false) -> Bool {
-        let now = Date().timeIntervalSince1970
-        if !forceRefresh && (now - lastDndCheckTimestamp < 2.0) {
-            return cachedDndResult
+    private func currentDeferralReason(uptime: TimeInterval = ProcessInfo.processInfo.systemUptime) -> BreakDeferralReason? {
+        if let lastCheck = lastContextCheckUptime, uptime - lastCheck < 2 {
+            return cachedDeferralReason
         }
-        lastDndCheckTimestamp = now
-        var result = false
-        if settings.dndOnMeetingOrCall && contextProvider.isInMeetingOrCall() {
-            result = true
-        } else if settings.dndOnFullscreenMedia && contextProvider.isFullscreenMediaOrPresentation() {
-            result = true
-        }
-        cachedDndResult = result
-        return result
+        lastContextCheckUptime = uptime
+        cachedDeferralReason = contextProvider.breakDeferralReason(
+            meetingEnabled: settings.dndOnMeetingOrCall,
+            mediaEnabled: settings.dndOnFullscreenMedia
+        )
+        return cachedDeferralReason
     }
 
     private func handleWorkTimerExpired() {
@@ -578,32 +578,11 @@ internal final class TimerManager: ObservableObject {
     }
 
     private func handleWorkExpiredFromResume() {
-        if shouldDeferForDoNotDisturb(forceRefresh: true) {
-            isDeferredByDND = true
-            transition(to: .pendingBreak(startedAt: Date().timeIntervalSince1970, overdue: 0))
-            return
-        }
-
-        let config = smartDelayConfig
-        guard config.enabled && config.hasAnyMonitorEnabled else {
-            transition(to: .breaking(remaining: breakDuration))
-            return
-        }
-
-        let currentIdle = activityMonitor.idleDuration(
-            monitorKeyboard: config.monitorKeyboard,
-            monitorMouse: config.monitorMouse
-        )
-        if currentIdle >= TimeInterval(max(1, config.idleDelaySeconds)) {
-            transition(to: .breaking(remaining: breakDuration))
-            return
-        }
-
         transition(to: .pendingBreak(startedAt: Date().timeIntervalSince1970, overdue: 0))
     }
 
     private func showEarlyNotification() {
-        guard case .working = state else { return }
+        guard case .working = state, currentDeferralReason() == nil else { return }
         let total = Int(earlyNotifyDuration)
         toastOverlay.show(.earlyWarning(minutes: total / 60, seconds: total % 60))
     }
@@ -627,13 +606,17 @@ internal final class TimerManager: ObservableObject {
                 resumeMediaWithHeadphones: settings.resumeMediaWithHeadphones
             )
             if let resetThreshold = idleResetDuration {
-                let elapsedWork = Date().timeIntervalSince1970 - startedAt
+                let uptime = ProcessInfo.processInfo.systemUptime
                 if BreakDelayEvaluator.shouldEnterAwayState(
-                    elapsedWork: elapsedWork,
+                    elapsedWork: now - startedAt,
                     idleElapsed: idle,
                     idleResetDuration: resetThreshold
                 ) {
-                    transition(to: .away)
+                    if currentDeferralReason(uptime: uptime) != nil {
+                        lastProtectedActivityUptime = uptime
+                    } else if lastProtectedActivityUptime.map({ uptime - $0 >= resetThreshold }) ?? true {
+                        transition(to: .away)
+                    }
                 }
             }
 
@@ -644,16 +627,17 @@ internal final class TimerManager: ObservableObject {
             }
 
         case .pendingBreak(let startedAt, _):
-            // 会议/通话/全屏演示视频免打扰优先级最高：期间静默顺延，绝不强行打断
-            if shouldDeferForDoNotDisturb() {
-                isDeferredByDND = true
-                preBreakHud.hide()
-                let now = Date().timeIntervalSince1970
-                state = .pendingBreak(startedAt: now, overdue: 0)
-                return
+            let reason = currentDeferralReason()
+            if breakDeferralReason != reason {
+                breakDeferralReason = reason
             }
-            if isDeferredByDND {
-                isDeferredByDND = false
+
+            // 保留最初的到期时刻。免打扰解除后，用真实顺延时间判断是否应补提醒。
+            let overdue = max(0, Date().timeIntervalSince1970 - startedAt)
+            state = .pendingBreak(startedAt: startedAt, overdue: overdue)
+            if reason != nil {
+                preBreakHud.hide()
+                return
             }
 
             let config = smartDelayConfig
@@ -661,9 +645,6 @@ internal final class TimerManager: ObservableObject {
                 transition(to: .breaking(remaining: breakDuration))
                 return
             }
-
-            let overdue = max(0, Date().timeIntervalSince1970 - startedAt)
-            state = .pendingBreak(startedAt: startedAt, overdue: overdue)
 
             let idle = activityMonitor.idleDuration(
                 monitorKeyboard: config.monitorKeyboard,
@@ -722,11 +703,16 @@ internal final class TimerManager: ObservableObject {
             transition(to: .working(startedAt: Date().timeIntervalSince1970), notifyWorkStart: true)
         }
 
-        if case .pendingBreak = state {
-            let config = smartDelayConfig
-            if !config.enabled || !config.hasAnyMonitorEnabled {
-                transition(to: .breaking(remaining: breakDuration))
-            }
+        let deferralChanged = settings.dndOnMeetingOrCall != oldValue.dndOnMeetingOrCall
+            || settings.dndOnFullscreenMedia != oldValue.dndOnFullscreenMedia
+        if deferralChanged {
+            lastContextCheckUptime = nil
+        }
+        if case .pendingBreak = state,
+           deferralChanged || settings.smartDelayEnabled != oldValue.smartDelayEnabled
+            || settings.monitorKeyboard != oldValue.monitorKeyboard
+            || settings.monitorMouse != oldValue.monitorMouse {
+            evaluateActivityTick()
         }
     }
 

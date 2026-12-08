@@ -48,7 +48,7 @@ final class StatusBarManager: NSObject, ObservableObject {
             .store(in: &cancellables)
 
 
-        timerManager.$isDeferredByDND
+        timerManager.$breakDeferralReason
             .receive(on: DispatchQueue.main)
             .sink { [weak self] _ in
                 guard let self = self else { return }
@@ -159,6 +159,7 @@ final class StatusBarManager: NSObject, ObservableObject {
     private func updateButtonDisplay(for state: SessionState) {
         guard let button = statusItem?.button else { return }
 
+        button.toolTip = timerManager.breakDeferralReason?.title
         switch state {
         case .idle:
             setButtonImageIfNeeded(progress: 1.0, isPaused: false, isBreaking: false)
@@ -176,7 +177,7 @@ final class StatusBarManager: NSObject, ObservableObject {
 
         case .pendingBreak(_, let overdue):
             setButtonImageIfNeeded(progress: 0.08, isPaused: false, isBreaking: false)
-            if timerManager.isDeferredByDND {
+            if timerManager.breakDeferralReason != nil {
                 setButtonTitleIfNeeded("免打扰", color: NSColor.secondaryLabelColor)
             } else {
                 setButtonTitleIfNeeded("+\(formatTime(max(0, Int(overdue))))", color: NSColor.systemOrange)

@@ -27,7 +27,6 @@ enum CoreAudioProcessScanner {
             || lower.hasPrefix("com.apple.speech")
             || lower.hasPrefix("com.apple.siri")
             || lower.hasPrefix("com.apple.accessibility.")
-            || lower.contains("ime")
             || lower.hasPrefix("com.apple.quicklook")
             || lower.hasPrefix("com.apple.finder")
             || lower.contains("inputmethod")

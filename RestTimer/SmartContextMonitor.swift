@@ -1,62 +1,107 @@
 import AppKit
 import CoreAudio
-import CoreMediaIO
+import IOKit.pwr_mgt
 import Foundation
 
-/// 系统上下文检测协议（支持单元测试注入 Mock）
+enum BreakDeferralReason: Hashable {
+    case meetingOrCall
+    case screenRecording
+    case mediaPlayback
+    case fullscreenPresentation
+
+    var title: String {
+        switch self {
+        case .meetingOrCall: return "会议或通话"
+        case .screenRecording: return "正在录屏"
+        case .mediaPlayback: return "正在播放媒体"
+        case .fullscreenPresentation: return "正在全屏演示"
+        }
+    }
+}
+
 protocol SmartContextProviding {
-    /// 是否正在开会 / 语音通话 / 录屏（麦克风被会议类应用占用或摄像头激活）
-    func isInMeetingOrCall() -> Bool
-    /// 是否处于全屏演示（Keynote/PPT）或全屏视频播放中
-    func isFullscreenMediaOrPresentation() -> Bool
-    /// 当前默认音频输出是否为耳机（蓝牙耳机 / USB 耳机 / 3.5mm 有线耳机；外放扬声器返回 false）
+    func breakDeferralReason(meetingEnabled: Bool, mediaEnabled: Bool) -> BreakDeferralReason?
     func isHeadphonesOutputConnected() -> Bool
 }
 
-/// 原生 macOS 上下文感知器（零额外权限弹窗，复用 CoreAudio + CoreMediaIO + CGWindowList）
 struct SystemSmartContextProvider: SmartContextProviding {
-    private static let presentationAndMediaBundles: Set<String> = [
+    private static let presentationBundles: Set<String> = [
         "com.apple.iwork.keynote",
         "com.microsoft.powerpoint",
-        "com.kingsoft.wpsoffice.mac",
-        "com.colliderli.iina",
-        "org.videolan.vlc",
-        "com.apple.quicktimeplayerx",
-        "com.firecore.infuse",
-        "com.bilibili.bilibili",
-        "com.tencent.tenvideo",
-        "com.iqiyi.player",
-        "com.youku.mac",
-        "com.valvesoftware.steam",
-        "tv.plex.desktop"
+        "com.kingsoft.wpsoffice.mac"
     ]
 
-    func isInMeetingOrCall() -> Bool {
-        if ProcessInfo.processInfo.environment["XCTestConfigurationFilePath"] != nil {
-            return false
+    private static let callingApps: Set<String> = [
+        "us.zoom.xos", "com.microsoft.teams", "com.microsoft.teams2", "com.tencent.meeting",
+        "com.tencent.xinwechat", "com.tencent.qq", "com.tencent.voovmeeting",
+        "com.ss.android.lark", "com.electron.lark", "com.laiwang.dingtalk",
+        "com.apple.facetime", "com.apple.telephonyutilities",
+        "com.cisco.webexmeetingsapp", "com.cisco.webexmeetings",
+        "com.hnc.discord", "com.tinyspeck.slackmacgap", "ru.keepcoder.telegram",
+        "com.google.chrome", "com.apple.safari", "com.apple.webkit",
+        "com.microsoft.edgemac", "org.mozilla.firefox", "com.brave.browser",
+        "com.citrolabs.ego.lite"
+    ]
+
+    func breakDeferralReason(meetingEnabled: Bool, mediaEnabled: Bool) -> BreakDeferralReason? {
+        guard meetingEnabled || mediaEnabled,
+              ProcessInfo.processInfo.environment["XCTestConfigurationFilePath"] == nil else { return nil }
+
+        let activity = activePowerActivities()
+        if meetingEnabled {
+            if activity.contains(.screenRecording) { return .screenRecording }
+            if CoreAudioProcessScanner.activeUserProcessBundleIDs(direction: .input)
+                .contains(where: Self.isCallingApp) {
+                return .meetingOrCall
+            }
         }
-        return isAnyCameraRunning() || isMeetingMicrophoneRunning()
+
+        guard mediaEnabled else { return nil }
+        if activity.contains(.mediaPlayback) { return .mediaPlayback }
+        if let frontApp = NSWorkspace.shared.frontmostApplication,
+           let bundle = frontApp.bundleIdentifier?.lowercased(),
+           Self.presentationBundles.contains(bundle),
+           isApplicationCoveringScreen(pid: frontApp.processIdentifier) {
+            return .fullscreenPresentation
+        }
+        return nil
     }
 
-    func isFullscreenMediaOrPresentation() -> Bool {
-        if ProcessInfo.processInfo.environment["XCTestConfigurationFilePath"] != nil {
-            return false
+    static func isCallingApp(_ bundleID: String) -> Bool {
+        let bundle = bundleID.lowercased()
+        return callingApps.contains(bundle) || callingApps.contains { bundle.hasPrefix($0 + ".") }
+    }
+
+    static func powerActivity(named name: String, bundleID: String?) -> BreakDeferralReason? {
+        switch (name, bundleID?.lowercased()) {
+        case ("正在录制屏幕，需要稳定的帧交付", "cn.laogou.macflow"):
+            return .screenRecording
+        case ("Playing audio", _), ("Video Wake Lock", _),
+             ("IINA playback is in progress", "com.colliderli.iina"):
+            return .mediaPlayback
+        default:
+            return nil
         }
-        guard let frontApp = NSWorkspace.shared.frontmostApplication else {
-            return false
+    }
+
+    private func activePowerActivities() -> Set<BreakDeferralReason> {
+        // Chromium 在媒体暂停后可能继续开着 CoreAudio 输出流，播放活动由应用独立维护。
+        var result: Unmanaged<CFDictionary>?
+        guard IOPMCopyAssertionsByProcess(&result) == kIOReturnSuccess,
+              let assertions = result?.takeRetainedValue() as? [pid_t: [[String: Any]]] else { return [] }
+
+        var activity: Set<BreakDeferralReason> = []
+        for (pid, entries) in assertions {
+            for entry in entries {
+                guard let level = entry["AssertLevel"] as? Int, level != 0,
+                      let name = entry["AssertName"] as? String else { continue }
+                let owner = NSRunningApplication(processIdentifier: pid)?.bundleIdentifier
+                if let reason = Self.powerActivity(named: name, bundleID: owner) {
+                    activity.insert(reason)
+                }
+            }
         }
-        let bundleLower = frontApp.bundleIdentifier?.lowercased() ?? ""
-        if bundleLower == (Bundle.main.bundleIdentifier?.lowercased() ?? "fxzer.top.resttimer") {
-            return false
-        }
-        guard isApplicationCoveringScreen(pid: frontApp.processIdentifier) else {
-            return false
-        }
-        // 全屏演示/视频/游戏应用直接免打扰；浏览器等通用全屏应用仅在正在出声（全屏看视频/网课）时免打扰，不误伤全屏写代码
-        if Self.presentationAndMediaBundles.contains(bundleLower) {
-            return true
-        }
-        return MediaPlaybackPauser.isAnyUserMediaOutputtingAudio()
+        return activity
     }
 
     func isHeadphonesOutputConnected() -> Bool {
@@ -107,46 +152,6 @@ struct SystemSmartContextProvider: SmartContextProviding {
             }
         }
         return false
-    }
-
-    // MARK: - 摄像头与麦克风活跃检测
-
-    private func isAnyCameraRunning() -> Bool {
-        var cmioAddr = CMIOObjectPropertyAddress(
-            mSelector: CMIOObjectPropertySelector(kCMIOHardwarePropertyDevices),
-            mScope: CMIOObjectPropertyScope(kCMIOObjectPropertyScopeGlobal),
-            mElement: CMIOObjectPropertyElement(kCMIOObjectPropertyElementMain)
-        )
-        var cmioSize: UInt32 = 0
-        guard CMIOObjectGetPropertyDataSize(CMIOObjectID(kCMIOObjectSystemObject), &cmioAddr, 0, nil, &cmioSize) == noErr,
-              cmioSize > 0 else {
-            return false
-        }
-        let count = Int(cmioSize) / MemoryLayout<CMIODeviceID>.size
-        var devices = [CMIODeviceID](repeating: 0, count: count)
-        var dataUsed: UInt32 = 0
-        guard CMIOObjectGetPropertyData(CMIOObjectID(kCMIOObjectSystemObject), &cmioAddr, 0, nil, cmioSize, &dataUsed, &devices) == noErr else {
-            return false
-        }
-
-        for device in devices {
-            var running: UInt32 = 0
-            var rUsed: UInt32 = 0
-            var rAddr = CMIOObjectPropertyAddress(
-                mSelector: CMIOObjectPropertySelector(kCMIODevicePropertyDeviceIsRunningSomewhere),
-                mScope: CMIOObjectPropertyScope(kCMIOObjectPropertyScopeGlobal),
-                mElement: CMIOObjectPropertyElement(kCMIOObjectPropertyElementMain)
-            )
-            if CMIOObjectGetPropertyData(device, &rAddr, 0, nil, UInt32(MemoryLayout<UInt32>.size), &rUsed, &running) == noErr,
-               running != 0 {
-                return true
-            }
-        }
-        return false
-    }
-
-    private func isMeetingMicrophoneRunning() -> Bool {
-        !CoreAudioProcessScanner.activeUserProcessBundleIDs(direction: .input).isEmpty
     }
 
     private func isApplicationCoveringScreen(pid: pid_t) -> Bool {

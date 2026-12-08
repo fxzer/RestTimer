@@ -70,11 +70,6 @@ enum MediaPlaybackPauser {
         return true
     }
 
-    /// 通过 CoreAudio 检查当前是否存在正在输出音频的用户级应用
-    static func isAnyUserMediaOutputtingAudio() -> Bool {
-        CoreAudioProcessScanner.isAnyUserMediaOutputtingAudio()
-    }
-
     private static func sendMediaRemoteCommand(_ command: UInt32) -> Bool {
         guard let handle = dlopen("/System/Library/PrivateFrameworks/MediaRemote.framework/MediaRemote", RTLD_LAZY),
               let sym = dlsym(handle, "MRMediaRemoteSendCommand") else {

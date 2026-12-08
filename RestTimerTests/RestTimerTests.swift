@@ -594,42 +594,78 @@ final class RestTimerTests: XCTestCase {
         XCTAssertEqual(heat.last?.completedCount, 2)
     }
 
-    func testMeetingAndFullscreenDNDDefersBreakUntilEnded() {
+    func testMediaDeferralPreservesOverdueTimeAndBreakStartsAfterStop() {
         final class MockContext: SmartContextProviding {
-            var inMeeting = true
-            var fullscreenMedia = false
-            var headphones = true
-            func isInMeetingOrCall() -> Bool { inMeeting }
-            func isFullscreenMediaOrPresentation() -> Bool { fullscreenMedia }
-            func isHeadphonesOutputConnected() -> Bool { headphones }
+            var reason: BreakDeferralReason? = .mediaPlayback
+            func breakDeferralReason(meetingEnabled: Bool, mediaEnabled: Bool) -> BreakDeferralReason? {
+                mediaEnabled ? reason : nil
+            }
+            func isHeadphonesOutputConnected() -> Bool { false }
         }
 
         let sampler = MockActivitySampler()
-        sampler.keyboardIdle = 30
-        sampler.mouseActionIdle = 30
+        sampler.keyboardIdle = 0
+        sampler.mouseActionIdle = 0
         let context = MockContext()
         let manager = TimerManager(
             activityMonitor: ActivityMonitor(sampler: sampler),
             contextProvider: context,
             autoStart: false
         )
-        manager.settings.dndOnMeetingOrCall = true
-        manager.settings.dndOnFullscreenMedia = true
+        manager.settings = .default
+        manager.settings.pauseMediaOnBreak = false
 
-        let exp = expectation(description: "wait work timer")
         _ = manager.updateTimeSettings(
             workMinutes: 0, workSeconds: 1,
-            breakMinutes: 0, breakSeconds: 2,
+            breakMinutes: 0, breakSeconds: 5,
             earlyMinutes: 0, earlySeconds: 0
         )
         manager.resetTimer()
-        DispatchQueue.main.asyncAfter(deadline: .now() + 1.3) {
-            XCTAssertFalse(manager.isBreakTime, "Should defer break while in meeting")
-            XCTAssertTrue(manager.isDeferredByDND, "Should mark deferred by DND")
-            context.inMeeting = false
-            exp.fulfill()
+        XCTAssertTrue(waitForTimerCondition { manager.breakDeferralReason == .mediaPlayback })
+        defer { manager.pause(reason: .manual) }
+        guard case .pendingBreak(let originalDeadline, _) = manager.state else {
+            return XCTFail("播放时应保留已到期的休息")
         }
-        wait(for: [exp], timeout: 3.0)
+
+        XCTAssertTrue(waitForTimerCondition {
+            guard case .pendingBreak(_, let overdue) = manager.state else { return false }
+            return overdue >= 1
+        })
+        guard case .pendingBreak(let deadline, _) = manager.state else {
+            return XCTFail("媒体仍在播放时应继续顺延")
+        }
+        XCTAssertEqual(deadline, originalDeadline)
+
+        // 键鼠延迟的开关与媒体免打扰独立，切换键鼠开关时不能打断播放。
+        manager.settings.smartDelayEnabled = false
+        XCTAssertEqual(manager.breakDeferralReason, .mediaPlayback)
+        XCTAssertFalse(manager.isBreakTime)
+
+        context.reason = nil
+        XCTAssertTrue(waitForTimerCondition { manager.isBreakTime })
+        XCTAssertNil(manager.breakDeferralReason)
+    }
+
+    func testOnlyCurrentRecordingOrPlaybackActivitiesTriggerDeferral() {
+        let macFlow = "cn.laogou.macflow"
+        let recording = "正在录制屏幕，需要稳定的帧交付"
+        XCTAssertFalse(SystemSmartContextProvider.isCallingApp(macFlow))
+        XCTAssertFalse(SystemSmartContextProvider.isCallingApp(""))
+        XCTAssertTrue(SystemSmartContextProvider.isCallingApp("com.apple.FaceTime"))
+        XCTAssertTrue(SystemSmartContextProvider.isCallingApp("com.google.Chrome.helper"))
+        XCTAssertEqual(SystemSmartContextProvider.powerActivity(named: recording, bundleID: macFlow), .screenRecording)
+        XCTAssertNil(SystemSmartContextProvider.powerActivity(named: "正在导出", bundleID: macFlow))
+        XCTAssertNil(SystemSmartContextProvider.powerActivity(named: recording, bundleID: "com.example.other"))
+        XCTAssertEqual(SystemSmartContextProvider.powerActivity(named: "Playing audio", bundleID: "com.google.Chrome"), .mediaPlayback)
+        XCTAssertNil(SystemSmartContextProvider.powerActivity(named: "Electron", bundleID: "com.google.Chrome"))
+    }
+
+    private func waitForTimerCondition(_ condition: () -> Bool) -> Bool {
+        let deadline = Date().addingTimeInterval(3)
+        while !condition(), Date() < deadline {
+            RunLoop.main.run(until: Date().addingTimeInterval(0.05))
+        }
+        return condition()
     }
 
     func testExerciseImageLoaderDownsamplingAndPurge() {
@@ -670,8 +706,7 @@ final class RestTimerTests: XCTestCase {
         final class MockHeadphoneContext: SmartContextProviding {
             var headphonesConnected = true
             func isHeadphonesOutputConnected() -> Bool { headphonesConnected }
-            func isInMeetingOrCall() -> Bool { false }
-            func isFullscreenMediaOrPresentation() -> Bool { false }
+            func breakDeferralReason(meetingEnabled: Bool, mediaEnabled: Bool) -> BreakDeferralReason? { nil }
         }
 
         let coordinator = HeadphoneMediaResumeCoordinator()
