@@ -7,9 +7,8 @@ struct BreakView: View {
     @EnvironmentObject var timerManager: TimerManager
     @ObservedObject var session: BreakDisplaySession
 
-    @State private var breathingIn = false
     @State private var isHoveringTopRightAction = false
-    @State private var isHoveringBottomControls = false
+    @State private var hoveredMode: BreakMode?
     @State private var isHoveringQuote = false
 
     private var totalBreakSeconds: Double { max(1.0, timerManager.breakDuration) }
@@ -33,15 +32,24 @@ struct BreakView: View {
             // 1. 克制背景层（毛玻璃透出真实桌面 / 其余极缓低功耗流光）
             AuroraMeshBackgroundView(theme: resolvedTheme)
                 .ignoresSafeArea()
-                .animation(.easeInOut(duration: 0.36), value: resolvedTheme)
+                .animation(.easeInOut(duration: BreathingFade.duration), value: resolvedTheme)
 
             // 2. 单一中轴对称布局
             VStack(spacing: 0) {
-                Spacer(minLength: 32)
-
-                centerHeroStage
-
-                Spacer(minLength: 28)
+                if timerManager.settings.breakMode == .stretch, let exercise = currentExercise {
+                    Spacer(minLength: 32)
+                    exerciseStage(exercise)
+                    Spacer(minLength: 28)
+                } else {
+                    BreathingStage(
+                        palette: resolvedTheme.breathingPalette,
+                        fade: session.breathingFade,
+                        startedAt: session.breathingStartedAt,
+                        progress: overallProgress,
+                        countdown: remainingTimeText(),
+                        showsSpiral: timerManager.settings.breakMode == .spiral
+                    )
+                }
 
                 quoteSection
                     .padding(.bottom, 52)
@@ -65,18 +73,13 @@ struct BreakView: View {
                     .frame(maxWidth: .infinity, maxHeight: .infinity, alignment: .topTrailing)
             }
 
-            // 5. 右下角模式与视图切换圆钮
-            bottomRightModeControls
+            // 5. 右下角常驻模式单选列表
+            modePicker
                 .padding(.bottom, 28)
                 .padding(.trailing, 32)
                 .frame(maxWidth: .infinity, maxHeight: .infinity, alignment: .bottomTrailing)
         }
         .frame(maxWidth: .infinity, maxHeight: .infinity)
-        .onAppear {
-            withAnimation(.easeInOut(duration: 4.0).repeatForever(autoreverses: true)) {
-                breathingIn = true
-            }
-        }
     }
 
     // MARK: - 右上角退出 / 跳过
@@ -122,141 +125,134 @@ struct BreakView: View {
         }
     }
 
-    // MARK: - 右下角模式切换双圆钮
+    // MARK: - 常驻模式单选列表
 
-    private var bottomRightModeControls: some View {
-        HStack(spacing: 10) {
-            if timerManager.settings.enableBreakExerciseGuide {
-                let isMulti = timerManager.settings.breakExerciseMultiView
-                cornerCircleButton(
-                    icon: isMulti ? "rectangle.split.3x1.fill" : "rectangle.split.3x1",
-                    iconSize: 14,
-                    isActive: isMulti,
-                    help: isMulti ? "切换为单张大图模式 (V)" : "切换为多张并排模式 (V)",
-                    action: toggleExerciseMultiView
-                )
+    private var modePicker: some View {
+        VStack(alignment: .trailing, spacing: 5) {
+            ForEach(BreakMode.allCases, id: \.self) { mode in
+                HStack(spacing: 10) {
+                    if mode == .stretch && timerManager.settings.breakMode == .stretch {
+                        exerciseLayoutPicker
+                    }
+                    modeRow(mode)
+                }
             }
-
-            cornerCircleButton(
-                icon: timerManager.settings.enableBreakExerciseGuide ? "figure.cooldown" : "wind",
-                iconSize: 14.5,
-                isActive: timerManager.settings.enableBreakExerciseGuide,
-                help: timerManager.settings.enableBreakExerciseGuide ? "切换为静谧呼吸模式 (M)" : "切换为拉伸引导模式 (M)",
-                action: toggleExerciseGuideMode
-            )
         }
-        .opacity(isHoveringBottomControls ? 1.0 : 0.52)
-        .animation(.easeOut(duration: 0.16), value: isHoveringBottomControls)
-        .onHover { hovering in
-            isHoveringBottomControls = hovering
-        }
+        .shadow(color: .black.opacity(0.18), radius: 4, y: 1)
     }
 
-    private func cornerCircleButton(icon: String, iconSize: CGFloat, isActive: Bool, help: String, action: @escaping () -> Void) -> some View {
-        Button(action: action) {
-            Image(systemName: icon)
-                .font(.system(size: iconSize, weight: .semibold))
-                .foregroundColor(Color.white.opacity(isHoveringBottomControls ? 0.94 : 0.72))
-                .frame(width: 38, height: 38)
-                .background(
-                    Circle()
-                        .fill(Color.white.opacity(isActive ? 0.20 : 0.11))
-                        .overlay(Circle().stroke(Color.white.opacity(isHoveringBottomControls ? 0.28 : 0.14), lineWidth: 0.6))
-                )
-                .contentShape(Circle())
+    private func modeRow(_ mode: BreakMode) -> some View {
+        let selected = timerManager.settings.breakMode == mode
+        let hovering = hoveredMode == mode
+        let icon: String
+        switch mode {
+        case .simple: icon = "wind"
+        case .spiral: icon = "hurricane"
+        case .stretch: icon = "figure.cooldown"
+        }
+
+        return Button {
+            guard !selected else { return }
+            withAnimation(.easeInOut(duration: 0.26)) {
+                timerManager.settings.breakMode = mode
+            }
+        } label: {
+            HStack(spacing: 9) {
+                Image(systemName: icon)
+                    .font(.system(size: 14, weight: .medium))
+                    .frame(width: 17)
+                Text(mode.title)
+                    .font(.system(size: 13.5, weight: selected ? .semibold : .medium))
+                    .lineLimit(1)
+                    .fixedSize(horizontal: true, vertical: false)
+                Spacer(minLength: 4)
+                Image(systemName: selected ? "circle.inset.filled" : "circle")
+                    .font(.system(size: 13, weight: .medium))
+                    .foregroundColor(selected ? resolvedTheme.breathingPalette.ringColor : .white.opacity(0.55))
+            }
+            .foregroundColor(.white.opacity(selected || hovering ? 1 : 0.68))
+            .padding(.horizontal, 12)
+            .frame(width: 146, height: 34)
+            .background(Capsule().fill(.white.opacity(selected ? 0.16 : (hovering ? 0.09 : 0))))
+            .contentShape(Capsule())
         }
         .buttonStyle(.plain)
         .focusable(false)
-        .help(help)
+        .accessibilityLabel(mode.title)
+        .accessibilityAddTraits(selected ? .isSelected : [])
+        .onHover { inside in
+            withAnimation(.easeOut(duration: 0.12)) {
+                if inside { hoveredMode = mode }
+                else if hoveredMode == mode { hoveredMode = nil }
+            }
+        }
+    }
+
+    private var exerciseLayoutPicker: some View {
+        HStack(spacing: 0) {
+            ForEach([false, true], id: \.self) { multi in
+                let selected = timerManager.settings.breakExerciseMultiView == multi
+                let title = multi ? "三张并排" : "单张大图"
+                Button {
+                    withAnimation(.easeOut(duration: 0.22)) {
+                        timerManager.settings.breakExerciseMultiView = multi
+                    }
+                } label: {
+                    Image(systemName: multi ? "rectangle.split.3x1" : "rectangle")
+                        .font(.system(size: 14, weight: .medium))
+                        .foregroundColor(.white.opacity(selected ? 1 : 0.65))
+                        .frame(width: 36, height: 28)
+                        .background(Capsule().fill(.white.opacity(selected ? 0.16 : 0)))
+                        .contentShape(Rectangle())
+                }
+                .buttonStyle(.plain)
+                .focusable(false)
+                .help("\(title) (v)")
+                .accessibilityLabel(title)
+                .accessibilityAddTraits(selected ? .isSelected : [])
+            }
+        }
+        .padding(3)
+        .background(Capsule().fill(.white.opacity(0.08)))
     }
 
     // MARK: - 居中视觉核心舞台
 
-    private var centerHeroStage: some View {
+    private func exerciseStage(_ exercise: StretchExercise) -> some View {
         VStack(spacing: timerManager.settings.breakExerciseMultiView ? 18 : 22) {
-            if timerManager.settings.enableBreakExerciseGuide, let exercise = currentExercise {
-                if timerManager.settings.breakExerciseMultiView {
-                    multiExerciseStage(activeExercise: exercise)
-                } else {
-                    timeAndCountdownHeader(countdownFontSize: 56)
-
-                    BreakExerciseHeroView(
-                        exercise: exercise,
-                        onPrevious: previousExercise,
-                        onNext: nextExercise
-                    )
-
-                    VStack(spacing: 14) {
-                        Text(exercise.name)
-                            .font(.system(size: 32, weight: .bold, design: .rounded))
-                            .foregroundColor(.white)
-                            .shadow(color: Color.black.opacity(0.16), radius: 4, x: 0, y: 2)
-                            .id("title-\(exercise.id)")
-                            .transition(.opacity)
-
-                        HStack(spacing: 10) {
-                            heroActionButton(
-                                icon: exercise.category.symbolName,
-                                text: exercise.badgeText,
-                                help: "点击切换部位（颈部 ➔ 肩背 ➔ 手腕 ➔ 腰脊 ➔ 臀腿）",
-                                action: jumpToNextCategory
-                            )
-                            heroActionButton(
-                                icon: "arrow.triangle.2.circlepath",
-                                text: "换一招 (\(currentCatalogPosition)/\(StretchRoutinePlanner.catalog.count))",
-                                help: "切换下一招 (→ 或空格)",
-                                action: nextExercise
-                            )
-                        }
-                    }
-                }
+            if timerManager.settings.breakExerciseMultiView {
+                multiExerciseStage(activeExercise: exercise)
             } else {
-                // 纯静谧呼吸模式
-                ZStack {
-                    Circle()
-                        .fill(
-                            RadialGradient(
-                                colors: [themeAccentColor.opacity(breathingIn ? 0.22 : 0.05), Color.clear],
-                                center: .center,
-                                startRadius: 30,
-                                endRadius: 210
-                            )
+                timeAndCountdownHeader(countdownFontSize: 56)
+
+                BreakExerciseHeroView(
+                    exercise: exercise,
+                    onPrevious: previousExercise,
+                    onNext: nextExercise
+                )
+
+                VStack(spacing: 14) {
+                    Text(exercise.name)
+                        .font(.system(size: 32, weight: .bold, design: .rounded))
+                        .foregroundColor(.white)
+                        .shadow(color: Color.black.opacity(0.16), radius: 4, x: 0, y: 2)
+                        .id("title-\(exercise.id)")
+                        .transition(.opacity)
+
+                    HStack(spacing: 10) {
+                        heroActionButton(
+                            icon: exercise.category.symbolName,
+                            text: exercise.badgeText,
+                            help: "点击切换部位（颈部 ➔ 肩背 ➔ 手腕 ➔ 腰脊 ➔ 臀腿）",
+                            action: jumpToNextCategory
                         )
-                        .frame(width: 380, height: 380)
-                        .scaleEffect(breathingIn ? 1.10 : 0.92)
-
-                    Circle()
-                        .stroke(Color.white.opacity(0.14), lineWidth: 12)
-                        .frame(width: 280, height: 280)
-
-                    Circle()
-                        .trim(from: 0, to: overallProgress)
-                        .stroke(
-                            AngularGradient(
-                                colors: [themeAccentColor, Color.white.opacity(0.88), themeAccentColor],
-                                center: .center
-                            ),
-                            style: StrokeStyle(lineWidth: 12, lineCap: .round)
+                        heroActionButton(
+                            icon: "arrow.triangle.2.circlepath",
+                            text: "换一招 (\(currentCatalogPosition)/\(StretchRoutinePlanner.catalog.count))",
+                            help: "切换下一招 (→ 或空格)",
+                            action: nextExercise
                         )
-                        .rotationEffect(.degrees(-90))
-                        .frame(width: 280, height: 280)
-
-                    Button(action: toggleExerciseGuideMode) {
-                        VStack(spacing: 6) {
-                            Text(breathingIn ? "深吸气 · 4s" : "慢呼气 · 4s")
-                                .font(.system(size: 18, weight: .medium, design: .rounded))
-                                .foregroundColor(themeAccentColor)
-                            Text(remainingTimeText())
-                                .font(.system(size: 74, weight: .semibold, design: .rounded))
-                                .foregroundColor(.white)
-                                .monospacedDigit()
-                            currentTimeLabel
-                        }
-                        .contentShape(Circle())
                     }
-                    .buttonStyle(.plain)
-                    .focusable(false)
-                    .help("点击切换为拉伸引导模式 (M)")
                 }
             }
         }
@@ -303,18 +299,6 @@ struct BreakView: View {
 
     private func jumpToNextCategory() {
         session.jumpToNextCategory(totalBreakSeconds: totalBreakSeconds, elapsedSeconds: elapsedSeconds)
-    }
-
-    private func toggleExerciseGuideMode() {
-        withAnimation(.timingCurve(0.22, 1.0, 0.36, 1.0, duration: 0.34)) {
-            timerManager.settings.enableBreakExerciseGuide.toggle()
-        }
-    }
-
-    private func toggleExerciseMultiView() {
-        withAnimation(.timingCurve(0.22, 1.0, 0.36, 1.0, duration: 0.28)) {
-            timerManager.settings.breakExerciseMultiView.toggle()
-        }
     }
 
     private func nextBatch() {
@@ -370,7 +354,11 @@ struct BreakView: View {
     private func timeAndCountdownHeader(countdownFontSize: CGFloat) -> some View {
         VStack(spacing: 4) {
             currentTimeLabel
-            countdownToggleButton(fontSize: countdownFontSize)
+            Text(remainingTimeText())
+                .font(.system(size: countdownFontSize, weight: .bold, design: .rounded))
+                .foregroundColor(.white)
+                .monospacedDigit()
+                .shadow(color: Color.black.opacity(0.20), radius: 6, x: 0, y: 2)
         }
     }
 
@@ -379,20 +367,6 @@ struct BreakView: View {
             .font(.system(size: 19, weight: .medium, design: .rounded))
             .foregroundColor(Color.white.opacity(0.66))
             .monospacedDigit()
-    }
-
-    private func countdownToggleButton(fontSize: CGFloat) -> some View {
-        Button(action: toggleExerciseGuideMode) {
-            Text(remainingTimeText())
-                .font(.system(size: fontSize, weight: .bold, design: .rounded))
-                .foregroundColor(.white)
-                .monospacedDigit()
-                .shadow(color: Color.black.opacity(0.20), radius: 6, x: 0, y: 2)
-                .contentShape(Rectangle())
-        }
-        .buttonStyle(.plain)
-        .focusable(false)
-        .help("点击切换为静谧呼吸模式 (M)")
     }
 
     private func remainingTimeText() -> String {

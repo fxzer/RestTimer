@@ -146,6 +146,7 @@ final class BreakWindowManager {
         let remaining = max(0.0, timerManager.remainingBreakTime)
         let elapsed = max(0.0, totalBreak - remaining)
 
+        let stretching = timerManager.settings.breakMode == .stretch
         switch event.keyCode {
         case 53: // Esc：预览态单按即退；正式休息态支持 ⌘⇧Esc 或 1.2 秒内连按 3 次 Esc 紧急逃生
             if timerManager.isBreakPreview {
@@ -164,25 +165,26 @@ final class BreakWindowManager {
                 timerManager.emergencyExitBreak()
             }
             return nil
-        case 123:
+        case 123 where stretching:
             let step = timerManager.settings.breakExerciseMultiView ? -BreakDisplaySession.multiCardBatchCount : -1
             displaySession.stepCatalog(by: step, totalBreakSeconds: totalBreak, elapsedSeconds: elapsed)
             return nil
-        case 124, 49:
+        case 124 where stretching, 49 where stretching:
             let step = timerManager.settings.breakExerciseMultiView ? BreakDisplaySession.multiCardBatchCount : 1
             displaySession.stepCatalog(by: step, totalBreakSeconds: totalBreak, elapsedSeconds: elapsed)
             return nil
-        case 48:
+        case 48 where stretching:
             displaySession.jumpToNextCategory(totalBreakSeconds: totalBreak, elapsedSeconds: elapsed)
             return nil
-        case 9: // V：切换单张大图 / 多张并排视图
+        case 9 where stretching: // V：切换单张大图 / 多张并排视图
             withAnimation(.timingCurve(0.22, 1.0, 0.36, 1.0, duration: 0.28)) {
                 timerManager.settings.breakExerciseMultiView.toggle()
             }
             return nil
         case 46:
+            guard !event.isARepeat else { return nil }
             withAnimation(.timingCurve(0.22, 1.0, 0.36, 1.0, duration: 0.34)) {
-                timerManager.settings.enableBreakExerciseGuide.toggle()
+                timerManager.settings.breakMode = timerManager.settings.breakMode.next
             }
             return nil
         default:

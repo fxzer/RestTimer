@@ -412,7 +412,7 @@ final class RestTimerTests: XCTestCase {
         XCTAssertEqual(decoded.dndOnFullscreenMedia, true)
         XCTAssertEqual(decoded.pauseMediaOnBreak, true)
         XCTAssertEqual(decoded.resumeMediaWithHeadphones, true)
-        XCTAssertEqual(decoded.enableBreakExerciseGuide, true)
+        XCTAssertEqual(decoded.breakMode, .stretch)
         XCTAssertEqual(decoded.breakGradientTheme, .autoDayNight)
 
         // 校验新默认时间：专注 30 分钟 / 提前提醒 2 分钟 / 休息 2 分钟
@@ -822,7 +822,7 @@ final class RestTimerTests: XCTestCase {
         )
         let savedSettings = manager.settings
         manager.settings.breakGradientTheme = .autoDayNight
-        manager.settings.enableBreakExerciseGuide = true
+        manager.settings.breakMode = .stretch
         manager.settings.breakExerciseMultiView = false
         manager.settings.pauseMediaOnBreak = false
 
@@ -908,7 +908,14 @@ final class RestTimerTests: XCTestCase {
             keyCode: 46
         ) {
             XCTAssertNil(windowManager.handleKeyDown(toggleGuide, timerManager: manager))
-            XCTAssertFalse(manager.settings.enableBreakExerciseGuide)
+            XCTAssertEqual(manager.settings.breakMode, .simple)
+            let start = windowManager.displaySession.breathingStartedAt
+            XCTAssertNil(windowManager.handleKeyDown(toggleGuide, timerManager: manager))
+            XCTAssertEqual(manager.settings.breakMode, .spiral)
+            XCTAssertEqual(windowManager.displaySession.breathingStartedAt, start)
+            XCTAssertNil(windowManager.handleKeyDown(toggleGuide, timerManager: manager))
+            XCTAssertEqual(manager.settings.breakMode, .stretch)
+            XCTAssertTrue(manager.settings.breakExerciseMultiView)
         } else {
             XCTFail("Failed to construct M keyDown event")
         }

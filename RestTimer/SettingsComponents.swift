@@ -175,7 +175,7 @@ struct SettingsAboutView: View {
             SettingsCardContainer {
                 aboutInfoRow(title: "切换拉伸动作 / 部位", value: "← → / Tab")
                 SettingsHairlineDivider()
-                aboutInfoRow(title: "切换静谧呼吸模式", value: "M")
+                aboutInfoRow(title: "切换休息模式", value: "m")
                 SettingsHairlineDivider()
                 aboutInfoRow(title: "紧急退出全屏休息", value: "⌘⇧Esc 或连按 3 次 Esc")
             }

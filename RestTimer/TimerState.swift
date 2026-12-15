@@ -157,6 +157,28 @@ enum TimeSettingsValidationError: LocalizedError, Equatable {
     }
 }
 
+enum BreakMode: String, Codable, CaseIterable {
+    case simple
+    case spiral
+    case stretch
+
+    var title: String {
+        switch self {
+        case .simple: return "极简呼吸"
+        case .spiral: return "螺旋呼吸"
+        case .stretch: return "拉伸引导"
+        }
+    }
+
+    var next: BreakMode {
+        switch self {
+        case .simple: return .spiral
+        case .spiral: return .stretch
+        case .stretch: return .simple
+        }
+    }
+}
+
 /// 持久化配置模型（兼容历史版本的缺省字段解码）
 struct TimerSettings: Codable, Equatable {
     static let maxWorkDurationSeconds = 60 * 60
@@ -180,7 +202,7 @@ struct TimerSettings: Codable, Equatable {
     var dndOnFullscreenMedia: Bool = true
     var pauseMediaOnBreak: Bool = true
     var resumeMediaWithHeadphones: Bool = true
-    var enableBreakExerciseGuide: Bool = true
+    var breakMode: BreakMode = .stretch
     var breakExerciseMultiView: Bool = false
     var breakGradientTheme: BreakGradientTheme = .autoDayNight
 
@@ -204,7 +226,7 @@ struct TimerSettings: Codable, Equatable {
         dndOnFullscreenMedia: true,
         pauseMediaOnBreak: true,
         resumeMediaWithHeadphones: true,
-        enableBreakExerciseGuide: true,
+        breakMode: .stretch,
         breakExerciseMultiView: false,
         breakGradientTheme: .autoDayNight
     )
@@ -229,7 +251,7 @@ struct TimerSettings: Codable, Equatable {
         dndOnFullscreenMedia: Bool = true,
         pauseMediaOnBreak: Bool = true,
         resumeMediaWithHeadphones: Bool = true,
-        enableBreakExerciseGuide: Bool = true,
+        breakMode: BreakMode = .stretch,
         breakExerciseMultiView: Bool = false,
         breakGradientTheme: BreakGradientTheme = .autoDayNight
     ) {
@@ -252,13 +274,14 @@ struct TimerSettings: Codable, Equatable {
         self.dndOnFullscreenMedia = dndOnFullscreenMedia
         self.pauseMediaOnBreak = pauseMediaOnBreak
         self.resumeMediaWithHeadphones = resumeMediaWithHeadphones
-        self.enableBreakExerciseGuide = enableBreakExerciseGuide
+        self.breakMode = breakMode
         self.breakExerciseMultiView = breakExerciseMultiView
         self.breakGradientTheme = breakGradientTheme
     }
 
     private enum LegacyCodingKeys: String, CodingKey {
         case autoResetOnIdle
+        case enableBreakExerciseGuide
     }
 
     init(from decoder: Decoder) throws {
@@ -289,7 +312,14 @@ struct TimerSettings: Codable, Equatable {
         dndOnFullscreenMedia = try container.decodeIfPresent(Bool.self, forKey: .dndOnFullscreenMedia) ?? fallback.dndOnFullscreenMedia
         pauseMediaOnBreak = try container.decodeIfPresent(Bool.self, forKey: .pauseMediaOnBreak) ?? fallback.pauseMediaOnBreak
         resumeMediaWithHeadphones = try container.decodeIfPresent(Bool.self, forKey: .resumeMediaWithHeadphones) ?? fallback.resumeMediaWithHeadphones
-        enableBreakExerciseGuide = try container.decodeIfPresent(Bool.self, forKey: .enableBreakExerciseGuide) ?? fallback.enableBreakExerciseGuide
+        if let mode = try container.decodeIfPresent(String.self, forKey: .breakMode) {
+            breakMode = BreakMode(rawValue: mode) ?? fallback.breakMode
+        } else {
+            // 旧版关闭拉伸后显示的是简洁圆环，只在读取旧配置时迁移。
+            let legacy = try decoder.container(keyedBy: LegacyCodingKeys.self)
+            let guide = try legacy.decodeIfPresent(Bool.self, forKey: .enableBreakExerciseGuide)
+            breakMode = guide == false ? .simple : .stretch
+        }
         breakExerciseMultiView = try container.decodeIfPresent(Bool.self, forKey: .breakExerciseMultiView) ?? fallback.breakExerciseMultiView
         breakGradientTheme = try container.decodeIfPresent(BreakGradientTheme.self, forKey: .breakGradientTheme) ?? fallback.breakGradientTheme
     }

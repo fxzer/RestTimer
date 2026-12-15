@@ -691,6 +691,10 @@ internal final class TimerManager: ObservableObject {
         guard settings != oldValue else { return }
         saveSettings()
 
+        if oldValue.breakMode == .stretch && settings.breakMode != .stretch {
+            breakWindowManager.displaySession.restartBreathing()
+        }
+
         if settings.showDockIcon != oldValue.showDockIcon {
             scheduleDockIconUpdate()
         }

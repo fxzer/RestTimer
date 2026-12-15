@@ -425,11 +425,25 @@ struct SettingsView: View {
 
                 SettingsHairlineDivider()
 
-                settingsToggleRow(
-                    icon: "figure.cooldown",
-                    title: "休息拉伸引导",
-                    isOn: $timerManager.settings.enableBreakExerciseGuide
-                )
+                HStack(spacing: 10) {
+                    Image(systemName: "figure.cooldown")
+                        .font(.system(size: 13, weight: .semibold))
+                        .foregroundColor(.accentColor)
+                        .frame(width: 18)
+                    Text("休息模式")
+                        .font(.system(size: 12, weight: .medium))
+                    Spacer(minLength: 0)
+                    Picker("休息模式", selection: $timerManager.settings.breakMode) {
+                        ForEach(BreakMode.allCases, id: \.self) { mode in
+                            Text(mode.title).tag(mode)
+                        }
+                    }
+                    .labelsHidden()
+                    .pickerStyle(.segmented)
+                    .controlSize(.small)
+                }
+                .padding(.horizontal, 12)
+                .padding(.vertical, 7)
             }
 
             SettingsCardContainer {

@@ -10,11 +10,21 @@ final class BreakDisplaySession: ObservableObject {
     @Published private(set) var catalogIndex: Int = 0
     @Published private(set) var hasManualSwitch: Bool = false
 
+    // 所有屏幕共用单调时钟。重建窗口和切换主题时保留正在进行的呼吸。
+    private(set) var breathingFade: BreathingFade?
+    private(set) var breathingStartedAt = ProcessInfo.processInfo.systemUptime
+
+    func restartBreathing() {
+        breathingStartedAt = ProcessInfo.processInfo.systemUptime
+    }
+
     private var recentExerciseIds: Set<String> = []
     private var rotationThemeIndex: Int = 0
     private var hasPreparedOnce = false
 
     func prepareSession(totalBreakSeconds: TimeInterval, themeSetting: BreakGradientTheme) {
+        restartBreathing()
+        breathingFade = nil
         let themes = BreakGradientTheme.concreteThemes
         if themeSetting == .autoDayNight {
             displayedTheme = themes[rotationThemeIndex % themes.count]
@@ -126,6 +136,11 @@ final class BreakDisplaySession: ObservableObject {
     }
 
     func selectTheme(_ theme: BreakGradientTheme) {
+        guard theme != displayedTheme else { return }
+        let now = ProcessInfo.processInfo.systemUptime
+        let palette = displayedTheme.breathingPalette
+        let current = breathingFade?.palette(toward: palette, at: now) ?? palette
+        breathingFade = BreathingFade(from: current, startedAt: now)
         withAnimation(.timingCurve(0.22, 1.0, 0.36, 1.0, duration: 0.38)) {
             displayedTheme = theme
         }
